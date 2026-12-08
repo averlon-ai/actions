@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-09
+
+### Added
+
+- `cynos-scan` comments on a pull request whose diff scan finds nothing: a summary comment, _cynos-scan: no findings_, says the changes raised no security findings and, when the scan covered the whole pull request (no `diff-base`), that from a security standpoint approval is recommended. A scan with a `diff-base` names the commit it scanned from and makes no recommendation. Before, such a scan posted nothing. See the action's README (Pull request comments).
+
+### Changed
+
+- Update the Cynos scan engine to `@averlon-ai/cynos-scan-engine@0.3.3`. A scan with no `model` now uses `openai/gpt-6.1-sol` through Cynos's task routing, so leave `cynos-task-routing` on unless you also set `model`. The threat model now accounts for every security file and describes attackers by what they hold, and a scan runs up to 16 investigation packets and 20 helpers. A full scan of a checkout with uncommitted or untracked files (for example a file an earlier step wrote into the workspace) is refused before it starts, instead of failing after the whole scan; diff scans are unaffected.
+
+### Fixed
+
+- A scan of a checkout with no commit no longer saves or restores a knowledge-base cache, which could restore another repository's.
+
 ## [2.2.0] - 2026-11-26
 
 ### Added

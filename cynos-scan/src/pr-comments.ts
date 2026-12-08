@@ -1,7 +1,9 @@
 /**
  * On a pull request, posts the findings of a diff scan on the pull request itself: one summary
  * comment that lists every finding, and one review comment per finding on the changed line it
- * points at.
+ * points at. A scan with no findings posts a summary comment that says so, so a reviewer knows
+ * the scan ran and passed rather than finding nothing on the pull request; it recommends approval
+ * only when the scan covered the whole pull request.
  *
  * Two things make this harder than writing a comment per finding:
  *
@@ -118,6 +120,12 @@ export interface PullRequestContext {
   /** The scanned commit: the pull request's head. */
   sha: string;
   diffBase: string;
+  /**
+   * Whether diffBase is the pull request's merge base, so the scan covered every change the pull
+   * request makes. An explicit diff-base (a revision, or last-scan) can cover only its later
+   * commits, and a clean result for those says nothing of the earlier ones.
+   */
+  coversPullRequest: boolean;
   runUrl: string;
   /** The artifact this run uploads its reports to, findings.json among them; unset when none. */
   reportsArtifact?: string | undefined;
@@ -158,9 +166,10 @@ export interface Anchor {
 export type CommentableLines = Map<string, Map<number, number>>;
 
 /**
- * Posts the summary comment and the review comments for findings.
+ * Posts the summary comment and the review comments for findings; with no findings, only a
+ * summary comment that says so.
  *
- * @returns What was posted, or why nothing was: no findings, or a stale scan.
+ * @returns What was posted, or why nothing was: a stale scan.
  */
 export async function postPullRequestComments(
   api: PullRequestApi,
@@ -168,28 +177,33 @@ export async function postPullRequestComments(
   context: PullRequestContext
 ): Promise<PullRequestComments | NothingPosted> {
   const records = findings.map(obj);
-  if (!records.length) return { skipped: 'the scan has no findings' };
 
-  // 1. A stale scan: the pull request's diff is no longer the scanned commit's.
+  // 1. A stale scan: the pull request's diff is no longer the scanned commit's, and neither its
+  //    findings nor an approval recommendation describe it.
   const head = await api.headSha();
   if (head !== context.sha)
     return {
       skipped: `the pull request's head moved on to ${head.slice(0, 12)} after the scanned ${context.sha.slice(0, 12)}`,
     };
-  // 2. The lines GitHub takes a review comment on, from the pull request's patches.
+  // 2. No findings: no review comments, and a summary comment that says so.
+  if (!records.length) {
+    const summary = await api.createSummaryComment(noFindingsSummaryCommentBody(context));
+    return { summaryUrl: summary.html_url, reviewComments: [] };
+  }
+  // 3. The lines GitHub takes a review comment on, from the pull request's patches.
   const lines = commentableLines(await pages(page => api.listFiles(page)));
-  // 3. Each finding's anchor: its first location, most relevant first, on a commentable line.
+  // 4. Each finding's anchor: its first location, most relevant first, on a commentable line.
   const anchors = records.map(finding => anchorOf(finding, lines));
-  // 4. The review comments earlier scans of this pull request posted, by fingerprint.
+  // 5. The review comments earlier scans of this pull request posted, by fingerprint.
   const earlier = reviewCommentsByFingerprint(
     await pages(page => api.listReviewComments(page)),
     await api.postingAuthor()
   );
-  // 5. Update each earlier review comment still on its finding's anchor; queue the rest.
+  // 6. Update each earlier review comment still on its finding's anchor; queue the rest.
   const reviewComments = await updateOrQueueReviewComments(api, records, anchors, earlier, context);
-  // 6. One review for the queued review comments: one notification, not one per finding.
+  // 7. One review for the queued review comments: one notification, not one per finding.
   await createQueuedReviewComments(api, reviewComments, context);
-  // 7. The summary comment, linking each finding's review comment.
+  // 8. The summary comment, linking each finding's review comment.
   const summary = await api.createSummaryComment(
     summaryCommentBody(records, anchors, reviewComments, context)
   );
@@ -523,6 +537,32 @@ export function summaryCommentBody(
   return `${body}${tail}`;
 }
 
+/**
+ * The summary comment of a scan with no findings: a formal statement that the scanned changes
+ * raise no security finding; the footer names the scanned commit. Findings the reviewers
+ * dismissed in false-positives are counted, since the scan did report them.
+ *
+ * Approval is recommended only for a scan that covered the whole pull request. A scan of only
+ * its later commits (an explicit diff-base) names the commit it scanned from, and says the
+ * earlier changes were not scanned.
+ */
+export function noFindingsSummaryCommentBody(context: PullRequestContext): string {
+  const dismissed = context.dismissed
+    ? `, other than ${context.dismissed} finding${context.dismissed === 1 ? '' : 's'} your reviewers dismissed in false-positives`
+    : '';
+  const result = context.coversPullRequest
+    ? `The security scan of the changes in this pull request identified no security findings${dismissed}. From a security standpoint, **approval is recommended**.`
+    : `The security scan of the changes in this pull request since \`${context.diffBase.slice(0, 12)}\` identified no security findings${dismissed}. Changes before that commit were not scanned, so this result makes no approval recommendation for the pull request.`;
+  return [
+    SUMMARY_MARKER,
+    '## cynos-scan: no findings',
+    '',
+    `${context.mock ? '> **Mock scan:** this result is synthetic, not a review of the code.\n\n' : ''}${result}`,
+    '',
+    footer(context, 'Scanned'),
+  ].join('\n');
+}
+
 function severityRank(severity: string): number {
   const rank = SEVERITY_ORDER.indexOf(severity);
   return rank < 0 ? SEVERITY_ORDER.length : rank;
@@ -565,8 +605,8 @@ function mockBanner(context: PullRequestContext): string {
   return context.mock ? '> **Mock scan:** these findings are synthetic.\n\n' : '';
 }
 
-function footer(context: PullRequestContext): string {
-  return `---\nFound by [cynos-scan](${context.runUrl}) at commit \`${context.sha.slice(0, 12)}\`.`;
+function footer(context: PullRequestContext, verb = 'Found'): string {
+  return `---\n${verb} by [cynos-scan](${context.runUrl}) at commit \`${context.sha.slice(0, 12)}\`.`;
 }
 
 type Octokit = ReturnType<typeof import('@actions/github').getOctokit>;

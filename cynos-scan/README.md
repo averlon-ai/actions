@@ -59,21 +59,21 @@ Where an upstream input behaves differently here:
 
 This action's own inputs:
 
-| Input                | Default               |                                                                                                                                                                                                                                                                                                             |
-| -------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `operation`          | `scan`                | `scan`, or `update-threat-model` in a separate job with `contents: write` and `pull-requests: write`                                                                                                                                                                                                        |
-| `cynos-api-key`      |                       | required unless `dry-run` or `mock`; without it, `CYNOS_API_KEY` in the step env, then upstream's `CODEX_API_KEY` or `OPENAI_API_KEY`                                                                                                                                                                       |
-| `mock`               | `false`               | codex-security's synthetic scan: 12 fake findings, no key, no network in the scanner                                                                                                                                                                                                                        |
-| `file-issues`        | `false`               | one issue per new finding of a completed scan; needs `issues: write`                                                                                                                                                                                                                                        |
-| `threat-model-path`  | `docs/threatmodel.md` | written by `update-threat-model`                                                                                                                                                                                                                                                                            |
-| `github-token`       | `github.token`        | run-history lookup, issues and the threat-model PR                                                                                                                                                                                                                                                          |
-| `cynos-judge`        | `on`                  | `off` turns cynos's quality judge off for every scan turn                                                                                                                                                                                                                                                   |
-| `cynos-task-routing` | `on`                  | `off` keeps every scan turn on the requested model                                                                                                                                                                                                                                                          |
-| `upload-evidence`    | `auto`                | upload the knowledge base, helper briefs and checklists, helper results and the architecture review's log as `<artifact-name>-evidence`; `auto` only for a private repository (it holds unfixed findings)                                                                                                   |
-| `runtime`            | `docker`              | where upstream runs: `docker`, upstream's hardened scanner container (see [What it guarantees](#what-it-guarantees)). `native` is [not yet supported](#the-runtime) and fails the step                                                                                                                      |
-| `pr-comments`        | `true`                | on a pull request's diff scan (`pull_request`, or a [comment request](#comment-requests)) with findings, a summary comment and a review comment per finding on a changed line ([Pull request comments](#pull-request-comments)); needs `pull-requests: write`                                               |
-| `severity-rubric`    |                       | a repository-relative Markdown file: the rubric the scan grades severity by, instead of upstream's [default](https://github.com/openai/codex-security/blob/main/plugins/codex-security/references/default-severity-rubric.md) ([Severity rubric and false positives](#severity-rubric-and-false-positives)) |
-| `false-positives`    |                       | a repository-relative JSON file of the findings your reviewers dismissed, with why ([Severity rubric and false positives](#severity-rubric-and-false-positives))                                                                                                                                            |
+| Input                | Default               |                                                                                                                                                                                                                                                                                                                 |
+| -------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `operation`          | `scan`                | `scan`, or `update-threat-model` in a separate job with `contents: write` and `pull-requests: write`                                                                                                                                                                                                            |
+| `cynos-api-key`      |                       | required unless `dry-run` or `mock`; without it, `CYNOS_API_KEY` in the step env, then upstream's `CODEX_API_KEY` or `OPENAI_API_KEY`                                                                                                                                                                           |
+| `mock`               | `false`               | codex-security's synthetic scan: 12 fake findings, no key, no network in the scanner                                                                                                                                                                                                                            |
+| `file-issues`        | `false`               | one issue per new finding of a completed scan; needs `issues: write`                                                                                                                                                                                                                                            |
+| `threat-model-path`  | `docs/threatmodel.md` | written by `update-threat-model`                                                                                                                                                                                                                                                                                |
+| `github-token`       | `github.token`        | run-history lookup, issues and the threat-model PR                                                                                                                                                                                                                                                              |
+| `cynos-judge`        | `on`                  | `off` turns cynos's quality judge off for every scan turn                                                                                                                                                                                                                                                       |
+| `cynos-task-routing` | `on`                  | `off` keeps every scan turn on the requested model                                                                                                                                                                                                                                                              |
+| `upload-evidence`    | `auto`                | upload the knowledge base, helper briefs and checklists, helper results and the architecture review's log as `<artifact-name>-evidence`; `auto` only for a private repository (it holds unfixed findings)                                                                                                       |
+| `runtime`            | `docker`              | where upstream runs: `docker`, upstream's hardened scanner container (see [What it guarantees](#what-it-guarantees)). `native` is [not yet supported](#the-runtime) and fails the step                                                                                                                          |
+| `pr-comments`        | `true`                | on a pull request's diff scan (`pull_request`, or a [comment request](#comment-requests)), a summary comment and a review comment per finding on a changed line, or with no findings a summary comment that recommends approval ([Pull request comments](#pull-request-comments)); needs `pull-requests: write` |
+| `severity-rubric`    |                       | a repository-relative Markdown file: the rubric the scan grades severity by, instead of upstream's [default](https://github.com/openai/codex-security/blob/main/plugins/codex-security/references/default-severity-rubric.md) ([Severity rubric and false positives](#severity-rubric-and-false-positives))     |
+| `false-positives`    |                       | a repository-relative JSON file of the findings your reviewers dismissed, with why ([Severity rubric and false positives](#severity-rubric-and-false-positives))                                                                                                                                                |
 
 This action's own outputs:
 
@@ -294,11 +294,17 @@ describes the same weakness differently, it files a second issue: close that one
 
 ## Pull request comments
 
-A diff scan of a pull request (`pr-comments`, on by default) that completes with findings puts
-them on the pull request:
+A diff scan of a pull request (`pr-comments`, on by default) that completes puts its result on
+the pull request:
 
 - **A summary comment** lists every finding, most severe first, with its location at the scanned
   commit and its review comment. Every scan posts a new one.
+- **No findings, approval recommended.** A scan with no findings posts only a summary comment,
+  _cynos-scan: no findings_, stating that the changes raised no security findings (other than any
+  your reviewers dismissed in `false-positives`) and that, from a security standpoint, approval is
+  recommended. Only a scan of the whole pull request, from its merge base (no `diff-base`),
+  recommends approval: one with a `diff-base` names the commit it scanned from and makes no
+  recommendation, since it did not scan the changes before it.
 - **A review comment per finding**, on the line of the pull request's diff it points at, with the
   title, summary, and the finding's issue when `file-issues` filed one. Under **More details** it
   holds the finding's full JSON from `findings.json` (root cause, remediation, attack path, code
@@ -320,11 +326,11 @@ them on the pull request:
   match the pull request's diff. The newer commit's scan reports on it.
 - **No annotations.** A scan that posts its findings on the pull request emits no source
   annotations: GitHub would draw each one on the same changed line as the finding's review
-  comment. A scan that posts nothing (no findings, a stale scan, or a failure) keeps them.
+  comment. A scan that posts nothing (a stale scan, or a failure) keeps them.
 - **Never deleted.** A finding a later scan does not report keeps its comments: one scan missing a
   finding is not evidence that it was fixed. Resolve the conversation instead.
 - **Not on failure.** A partial or failed scan, a scan whose reports were withheld (the key was
-  found in them), or a scan with no findings posts nothing. A mock scan posts, marked as
+  found in them) posts nothing, not even an approval recommendation. A mock scan posts, marked as
   synthetic, to test the workflow without a key. A job without `pull-requests: write` gets a
   warning, and the scan's result stands.
 

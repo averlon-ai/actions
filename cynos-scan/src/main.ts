@@ -568,6 +568,8 @@ export async function run(actionRoot = assetsDirectory()): Promise<void> {
             repository: `${owner}/${repo}`,
             sha: target.scannedSha,
             diffBase: target.diffBase,
+            // With no diff-base, a pull request's diff starts at its merge base (target.ts).
+            coversPullRequest: !inputs.diffBase,
             runUrl: `${process.env['GITHUB_SERVER_URL']}/${owner}/${repo}/actions/runs/${process.env['GITHUB_RUN_ID']}`,
             // The reports upload below runs with upload-artifacts, and these comments are posted
             // only for published reports, so that upload holds findings.json.
