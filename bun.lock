@@ -39,7 +39,7 @@
         "@actions/cache": "6.3.0",
         "@actions/core": "^3.0.0",
         "@actions/github": "^9.1.1",
-        "@averlon-ai/cynos-scan-engine": "0.3.2",
+        "@averlon-ai/cynos-scan-engine": "0.3.3",
       },
       "devDependencies": {
         "@types/bun": "1.2.17",
@@ -179,7 +179,7 @@
 
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@0.116.0", "", { "dependencies": { "json-schema-to-ts": "^3.1.1", "standardwebhooks": "^1.0.0" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-4UEapYQ+epLEMsAuLZDvW8ExVSOtHD8a7zTyLzhw0H9RXJ1eilPgmqhjwgcdg22diwx13spw6fJ4rONZ+bS7Ww=="],
 
-    "@averlon-ai/cynos-scan-engine": ["@averlon-ai/cynos-scan-engine@0.3.2", "", { "dependencies": { "@openai/codex-security": "0.9.1" } }, "sha512-InVV9LVwqwGr1fQWqx4VSUtzQRqRXHfWcWNBLGs2UaPQbLvYL62t9gfUVGdEJ89Bhu7XpKWyhI80BFMB/CrMqw=="],
+    "@averlon-ai/cynos-scan-engine": ["@averlon-ai/cynos-scan-engine@0.3.3", "", { "dependencies": { "@openai/codex-security": "0.9.1" } }, "sha512-usiRoADQTtr7P4gE1gEQpP3Qc1RH+fVBDmp5mE9SDxkxOKRIZ85s4DhOZTA/rInCQjpJp7qyDadtT1jAbL9JVw=="],
 
     "@averlon/claude-agent-utils": ["@averlon/claude-agent-utils@workspace:packages/claude-agent-utils"],
 
