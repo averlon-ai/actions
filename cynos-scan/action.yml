@@ -89,7 +89,7 @@ inputs:
     description: "docker (default) or native: where upstream runs. docker runs it in upstream's hardened scanner container. native, upstream on the runner itself under Codex's own sandbox, is not yet supported in the action: setting it fails the step before any scan starts."
     default: docker
   pr-comments:
-    description: "On a pull request's diff scan (its pull_request event, or a comment request: an issue_comment on it) with findings, post a summary comment listing them and a review comment on each finding's changed line, updating an earlier scan's review comment still on that line (needs pull-requests: write; without it, a warning). Ignored on other events."
+    description: "On a pull request's diff scan (its pull_request event, or a comment request: an issue_comment on it) with findings, post a summary comment listing them and a review comment on each finding's changed line, updating an earlier scan's review comment still on that line; with no findings, post a summary comment that says so and, when the scan covered the whole pull request (no diff-base), recommends approval (needs pull-requests: write; without it, a warning). Ignored on other events."
     default: 'true'
   severity-rubric:
     description: "A repository-relative Markdown file: the severity rubric the scan grades its findings by, instead of upstream's default (https://github.com/openai/codex-security/blob/main/plugins/codex-security/references/default-severity-rubric.md). Empty uses upstream's default."

@@ -3,6 +3,7 @@ import {
   anchorOf,
   commentableLines,
   findingDetails,
+  noFindingsSummaryCommentBody,
   postPullRequestComments,
   reviewCommentBody,
   summaryCommentBody,
@@ -21,6 +22,7 @@ const CONTEXT: PullRequestContext = {
   repository: REPOSITORY,
   sha: SHA,
   diffBase: BASE,
+  coversPullRequest: true,
   runUrl: 'https://github.com/r/actions/runs/1',
   mock: false,
 };
@@ -207,12 +209,22 @@ describe('anchorOf', () => {
 });
 
 describe('postPullRequestComments', () => {
-  it('posts nothing without findings', async () => {
+  it('posts only a summary comment that recommends approval without findings', async () => {
     const { api, state } = pullRequest();
-    expect(await postPullRequestComments(api, [], CONTEXT)).toEqual({
-      skipped: 'the scan has no findings',
+    expect(await post(api, [])).toEqual({
+      summaryUrl: 'https://x/summary/1',
+      reviewComments: [],
     });
-    expect([state.reviews.length, state.summaries.length]).toEqual([0, 0]);
+    expect([state.reviews.length, state.summaries.length]).toEqual([0, 1]);
+    expect(state.summaries[0]).toBe(noFindingsSummaryCommentBody(CONTEXT));
+  });
+
+  it('recommends no approval for a stale scan without findings', async () => {
+    const { api, state } = pullRequest(FILES, [], `f${'0'.repeat(39)}`);
+    expect(await postPullRequestComments(api, [], CONTEXT)).toEqual({
+      skipped: `the pull request's head moved on to f00000000000 after the scanned ${SHA.slice(0, 12)}`,
+    });
+    expect(state.summaries).toHaveLength(0);
   });
 
   it("posts nothing for a stale scan: the pull request's head moved on", async () => {
@@ -529,5 +541,41 @@ describe('comment bodies', () => {
     );
     expect(body.length).toBeLessThanOrEqual(60_000);
     expect(body).toMatch(/\d+ more findings are in the run's job summary and reports\./);
+  });
+});
+
+describe('noFindingsSummaryCommentBody', () => {
+  it('states that the changes raise no findings and recommends approval', () => {
+    expect(noFindingsSummaryCommentBody(CONTEXT)).toBe(
+      [
+        '<!-- cynos-scan-pr-summary -->',
+        '## cynos-scan: no findings',
+        '',
+        'The security scan of the changes in this pull request identified no security findings. From a security standpoint, **approval is recommended**.',
+        '',
+        '---',
+        `Scanned by [cynos-scan](${CONTEXT.runUrl}) at commit \`${SHA.slice(0, 12)}\`.`,
+      ].join('\n')
+    );
+  });
+
+  it('recommends no approval when the scan covered only the later commits', () => {
+    const body = noFindingsSummaryCommentBody({ ...CONTEXT, coversPullRequest: false });
+    expect(body).toContain(
+      `The security scan of the changes in this pull request since \`${BASE.slice(0, 12)}\` identified no security findings. Changes before that commit were not scanned, so this result makes no approval recommendation for the pull request.`
+    );
+    expect(body).not.toContain('approval is recommended');
+  });
+
+  it('counts the findings false-positives dismissed', () => {
+    expect(noFindingsSummaryCommentBody({ ...CONTEXT, dismissed: 1 })).toContain(
+      'identified no security findings, other than 1 finding your reviewers dismissed in false-positives.'
+    );
+  });
+
+  it('says when a scan is a mock', () => {
+    expect(noFindingsSummaryCommentBody({ ...CONTEXT, mock: true })).toContain(
+      '> **Mock scan:** this result is synthetic, not a review of the code.'
+    );
   });
 });

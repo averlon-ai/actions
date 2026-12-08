@@ -213,7 +213,7 @@ export async function writeSummary(title: string, body: string): Promise<void> {
  * unless the findings are already on the pull request. GitHub draws an annotation on the changed
  * line it names, beside that finding's review comment, so each finding would show twice; the
  * summary comment lists the findings no review comment carries. A scan whose pull request
- * comments were not posted (none to post, a stale scan, or a failure) keeps its annotations.
+ * comments were not posted (a stale scan, or a failure) keeps its annotations.
  */
 export function shouldEmitAnnotations(facts: {
   annotations: boolean;
