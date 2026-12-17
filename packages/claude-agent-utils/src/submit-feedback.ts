@@ -19,6 +19,7 @@ import {
 } from '@averlon/github-actions-utils';
 import { readAllCodeDefectIds } from './code-defect-ids';
 import { DEFAULT_BASE_URL } from './constants';
+import { ensurePrAssignees, parsePrAssignees } from './pr-assignees';
 import { parseTicketOptions } from './ticket-options';
 
 /** Averlon returns 400 when a ticket request is invalid or the org has no single issue tracker. */
@@ -333,8 +334,9 @@ export interface RegisteredAgentPRs {
 /**
  * Label every PR the agent opened and register it with Averlon. One run can
  * open several PRs (e.g. a runtime upgrade and a dependency upgrade); each one
- * needs the label so later runs find it. A failure on one PR does not stop the
- * others. No ticket is asked for here: see requestAgentPRTickets.
+ * needs the label so later runs find it, and the assignees when there are any.
+ * A failure on one PR does not stop the others. No ticket is asked for here:
+ * see requestAgentPRTickets.
  */
 export async function labelAndRegisterAgentPRs(params: {
   octokit?: ReturnType<typeof github.getOctokit> | undefined;
@@ -344,8 +346,11 @@ export async function labelAndRegisterAgentPRs(params: {
   repo: string;
   cloudId: string;
   pullRequests: AgentPullRequest[];
+  /** GitHub usernames to assign to each PR; needs octokit. */
+  assignees?: string[] | undefined;
 }): Promise<RegisteredAgentPRs> {
   const { octokit, apiClient, registration, orgName, repo, cloudId, pullRequests } = params;
+  const assignees = params.assignees ?? [];
   const handled: number[] = [];
   const prIdByNumber = new Map<number, string>();
   const registered: RegisteredAgentPR[] = [];
@@ -365,6 +370,7 @@ export async function labelAndRegisterAgentPRs(params: {
         // not only "<titlePrefix> - PR #<number>".
         prTitle = pull.title?.trim() || undefined;
         await ensurePrLabel(octokit, orgName, repo, prNumber, registration.label);
+        await ensurePrAssignees(octokit, orgName, repo, prNumber, assignees);
       }
 
       const id = await registerAgentPR({
@@ -657,6 +663,10 @@ async function main(registration: AgentPrRegistration): Promise<void> {
       ? githubActionsUtils.normalizeRepoScope(owner, repo)
       : undefined;
   if (prScope) {
+    const assignees = parsePrAssignees();
+    if (assignees.length > 0 && !githubToken) {
+      logWarn('GITHUB_TOKEN not available; the agent PRs are not assigned');
+    }
     registered = await labelAndRegisterAgentPRs({
       octokit: githubToken ? github.getOctokit(githubToken) : undefined,
       apiClient,
@@ -665,6 +675,7 @@ async function main(registration: AgentPrRegistration): Promise<void> {
       repo: prScope.repo,
       cloudId,
       pullRequests,
+      assignees,
     });
   }
 

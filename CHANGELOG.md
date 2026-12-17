@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-16
+
+### Added
+
+- Container Analysis can now assign each PR the agent opens to GitHub users with the new `pr-assignees` input (comma-separated usernames). The action assigns them after it labels the PR, with the `pull-requests: write` permission the action already needs; GitHub skips a user who has no access to the repository, and the action logs a warning for each skipped user.
+
 ## [2.3.0] - 2026-12-09
 
 ### Added
