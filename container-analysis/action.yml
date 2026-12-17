@@ -97,6 +97,10 @@ inputs:
     description: 'Ticket reporter, by email. Jira only: the user must be in the Jira site of the integration and the project must let the integration set the reporter. Linear always uses the integration user.'
     required: false
     default: ''
+  pr-assignees:
+    description: 'GitHub usernames to assign to each PR the agent opens in this run (comma-separated, for example "alice,bob"). Each user must have access to the repository; GitHub skips any other user and the action logs a warning.'
+    required: false
+    default: ''
 
 outputs:
   base-image-status:
@@ -194,6 +198,7 @@ runs:
         TICKET_ISSUE_TYPE: ${{ inputs.ticket-issue-type }}
         TICKET_ASSIGNEE: ${{ inputs.ticket-assignee }}
         TICKET_REPORTER: ${{ inputs.ticket-reporter }}
+        PR_ASSIGNEES: ${{ inputs.pr-assignees }}
 
     - name: 'Verify Anthropic API key after agent failure'
       if: always() && steps.codingagent.outcome == 'failure' && inputs.use-bedrock != 'true'

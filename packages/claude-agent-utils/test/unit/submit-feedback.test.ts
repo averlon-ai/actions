@@ -413,6 +413,62 @@ describe('labelAndRegisterAgentPRs', () => {
     );
   });
 
+  it('assigns every PR, and registers a PR whose assignment fails', async () => {
+    const addAssignees = mock((params: { issue_number: number; assignees: string[] }) =>
+      params.issue_number === 402
+        ? Promise.reject(new Error('Resource not accessible'))
+        : Promise.resolve({ data: { assignees: params.assignees.map(login => ({ login })) } })
+    );
+    const octokit = {
+      rest: {
+        pulls: { get: mock(() => Promise.resolve({ data: { state: 'open', merged: false } })) },
+        issues: { addLabels: mock(() => Promise.resolve({})), addAssignees },
+      },
+    } as never;
+
+    const { prIdByNumber } = await labelAndRegisterAgentPRs({
+      octokit,
+      apiClient: { registerGitPullRequest } as never,
+      registration,
+      orgName: 'o',
+      repo: 'r',
+      cloudId: 'c',
+      pullRequests: [
+        { pr_number: 401, pr_url: 'https://github.com/o/r/pull/401' },
+        { pr_number: 402, pr_url: 'https://github.com/o/r/pull/402' },
+      ],
+      assignees: ['alice', 'bob'],
+    });
+
+    expect(addAssignees).toHaveBeenCalledTimes(2);
+    for (const prNumber of [401, 402]) {
+      expect(addAssignees).toHaveBeenCalledWith(
+        expect.objectContaining({ issue_number: prNumber, assignees: ['alice', 'bob'] })
+      );
+    }
+    expect([...prIdByNumber.keys()]).toEqual([401, 402]);
+  });
+
+  it('does not assign when there are no assignees', async () => {
+    const addAssignees = mock(() => Promise.resolve({ data: {} }));
+    const octokit = {
+      rest: {
+        pulls: { get: mock(() => Promise.resolve({ data: { state: 'open', merged: false } })) },
+        issues: { addLabels: mock(() => Promise.resolve({})), addAssignees },
+      },
+    } as never;
+    await labelAndRegisterAgentPRs({
+      octokit,
+      apiClient: { registerGitPullRequest } as never,
+      registration,
+      orgName: 'o',
+      repo: 'r',
+      cloudId: 'c',
+      pullRequests: [{ pr_number: 5, pr_url: 'https://github.com/o/r/pull/5' }],
+    });
+    expect(addAssignees).not.toHaveBeenCalled();
+  });
+
   it('leaves a PR out of the IDs when the backend has no ID for it', async () => {
     const failing = mock(() => Promise.reject(new Error('backend down')));
     const { handled, prIdByNumber } = await labelAndRegisterAgentPRs({
