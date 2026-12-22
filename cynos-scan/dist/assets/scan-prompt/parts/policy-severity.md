@@ -1,0 +1,1 @@
+Grade findings with the selected severity rubric. Apply it to the actual privilege gained, impact, likelihood, and prerequisites in the supplied threat model and applicable policy. Exclude self-only or privileged-only behavior without meaningful additional security impact. Keep missing runtime reproduction or deployment evidence visible in the confidence assessment.
