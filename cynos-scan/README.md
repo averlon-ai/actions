@@ -321,12 +321,23 @@ the pull request:
   is outdated) the finding gets a new review comment. Only a top-level review comment the
   action's token posted, starting with the marker, is ever updated: a reply or anyone else's
   comment is left alone, even when it quotes a marker.
-- **Only the head's scan.** A scan whose commit is no longer the pull request's head (another
-  push landed during the scan, or an older run was re-run) posts nothing: its lines would not
-  match the pull request's diff. The newer commit's scan reports on it.
+- **The head moved on during the scan.** A push during the scan (or a re-run of an older run)
+  leaves the pull request's head past the scanned commit, and a push starts no new scan, so the
+  scan still posts its result, with a caveat that names the scanned commit and the head and asks
+  for a new scan (for example, a `cynos scan` comment). It never recommends approval: the head
+  was not scanned. What else it posts depends on how the head moved on:
+  - **Pushed on top of the scanned commit.** The review comments go on the scanned commit,
+    anchored in its own diff from the pull request's base (GitHub lists that diff's first 300
+    files). GitHub carries a comment forward to the head, or shows it as outdated where a later
+    commit changed its line. Earlier review comments are not updated, since their lines are the
+    head's, so a finding they already show gets another. If GitHub refuses the review, the
+    findings are listed in the summary comment only, marked _not posted_.
+  - **Force-pushed** (a rebase, a squash, a reset, or another history). The pull request no longer contains the
+    scanned commit, and GitHub takes no review on it: the summary comment lists every finding,
+    marked _not posted_, its location linked at the scanned commit.
 - **No annotations.** A scan that posts its findings on the pull request emits no source
   annotations: GitHub would draw each one on the same changed line as the finding's review
-  comment. A scan that posts nothing (a stale scan, or a failure) keeps them.
+  comment. A scan whose comments failed keeps them.
 - **Never deleted.** A finding a later scan does not report keeps its comments: one scan missing a
   finding is not evidence that it was fixed. Resolve the conversation instead.
 - **Not on failure.** A partial or failed scan, a scan whose reports were withheld (the key was

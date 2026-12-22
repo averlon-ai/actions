@@ -4,6 +4,7 @@ import {
   commentableLines,
   findingDetails,
   noFindingsSummaryCommentBody,
+  octokitPullRequest,
   postPullRequestComments,
   reviewCommentBody,
   summaryCommentBody,
@@ -78,26 +79,52 @@ function detailsJson(body: string): unknown {
   return JSON.parse(block?.[1] ?? 'null');
 }
 
-/** An in-memory pull request: its head, files and review comments, and the comments posted. */
-function pullRequest(files = FILES, existing: ExistingReviewComment[] = [], head = SHA) {
+const PULL_BASE = `ba5e000${'0'.repeat(33)}`;
+const HEAD = `f${'0'.repeat(39)}`;
+
+/**
+ * An in-memory pull request: its head, files and review comments, and the comments posted.
+ * Once the head moved on from SHA, compare(SHA, head) answers headStatus, and compare(PULL_BASE,
+ * SHA) the scanned commit's own diff, scannedFiles.
+ */
+function pullRequest(
+  files = FILES,
+  existing: ExistingReviewComment[] = [],
+  head = SHA,
+  { headStatus = 'ahead', scannedFiles = FILES, refuseReview = false } = {}
+) {
   const state = {
     reviewComments: [...existing],
     reviews: [] as NewReviewComment[][],
+    reviewCommits: [] as string[],
+    reviewBodies: [] as string[],
     updated: [] as number[],
     summaries: [] as string[],
+    compared: [] as string[],
+    listedFiles: false,
+    listedReviewComments: false,
   };
   const api: PullRequestApi = {
-    async headSha() {
-      return head;
+    async commits() {
+      return { headSha: head, baseSha: PULL_BASE };
+    },
+    async compare(base, compareHead) {
+      state.compared.push(`${base}...${compareHead}`);
+      if (base === SHA && compareHead === head) return { status: headStatus, files: [] };
+      if (base === PULL_BASE && compareHead === SHA)
+        return { status: 'ahead', files: scannedFiles };
+      throw new Error(`unexpected comparison ${base}...${compareHead}`);
     },
     async postingAuthor() {
       return BOT;
     },
     async listFiles(page) {
+      state.listedFiles = true;
       // Two pages, then an empty one: exercises pagination.
       return page === 1 ? files.slice(0, 1) : page === 2 ? files.slice(1) : [];
     },
     async listReviewComments(page) {
+      state.listedReviewComments = true;
       return page === 1 ? state.reviewComments : [];
     },
     async updateReviewComment(id, body) {
@@ -106,7 +133,10 @@ function pullRequest(files = FILES, existing: ExistingReviewComment[] = [], head
       state.updated.push(id);
       return { html_url: `https://x/comment/${id}` };
     },
-    async createReview(_commitId, _body, comments) {
+    async createReview(commitId, body, comments) {
+      if (refuseReview) throw new Error('422 Unprocessable Entity');
+      state.reviewCommits.push(commitId);
+      state.reviewBodies.push(body);
       state.reviews.push(comments);
       // In reverse: GitHub promises no order.
       return comments
@@ -121,11 +151,9 @@ function pullRequest(files = FILES, existing: ExistingReviewComment[] = [], head
   return { api, state };
 }
 
-/** What postPullRequestComments posted; fails the test when it skipped. */
+/** What postPullRequestComments posted. */
 async function post(api: PullRequestApi, findings: unknown[]): Promise<PullRequestComments> {
-  const result = await postPullRequestComments(api, findings, CONTEXT);
-  if ('skipped' in result) throw new Error(`skipped: ${result.skipped}`);
-  return result;
+  return postPullRequestComments(api, findings, CONTEXT);
 }
 
 /** A review comment for finding aa on functions/b.py, by default the action's own. */
@@ -219,20 +247,117 @@ describe('postPullRequestComments', () => {
     expect(state.summaries[0]).toBe(noFindingsSummaryCommentBody(CONTEXT));
   });
 
-  it('recommends no approval for a stale scan without findings', async () => {
-    const { api, state } = pullRequest(FILES, [], `f${'0'.repeat(39)}`);
-    expect(await postPullRequestComments(api, [], CONTEXT)).toEqual({
-      skipped: `the pull request's head moved on to f00000000000 after the scanned ${SHA.slice(0, 12)}`,
+  it('recommends no approval when the head moved on during a scan without findings', async () => {
+    const { api, state } = pullRequest(FILES, [], HEAD);
+    expect(await post(api, [])).toEqual({
+      summaryUrl: 'https://x/summary/1',
+      reviewComments: [],
+      headMove: { head: HEAD, forcePushed: false },
     });
+    expect(state.summaries[0]).toBe(
+      noFindingsSummaryCommentBody(CONTEXT, { head: HEAD, forcePushed: false })
+    );
+    expect(state.summaries[0]).toContain(`up to \`${SHA.slice(0, 12)}\` identified no`);
+    expect(state.summaries[0]).toContain("The pull request's head moved on to `f00000000000`");
+    expect(state.summaries[0]).toContain('makes no approval recommendation');
+    expect(state.summaries[0]).not.toContain('approval is recommended');
+    expect(state.summaries[0]).toContain('comment `cynos scan`');
+  });
+
+  it('says the branch was force-pushed when a scan without findings was', async () => {
+    const { api, state } = pullRequest(FILES, [], HEAD, { headStatus: 'diverged' });
+    expect((await post(api, [])).headMove).toEqual({ head: HEAD, forcePushed: true });
+    expect(state.summaries[0]).toContain('The branch was force-pushed to `f00000000000`');
+    expect(state.summaries[0]).not.toContain('approval is recommended');
+  });
+
+  it('names the diff base and the scanned commit when a diff-base scan without findings moved on', () => {
+    const body = noFindingsSummaryCommentBody(
+      { ...CONTEXT, coversPullRequest: false },
+      { head: HEAD, forcePushed: false }
+    );
+    expect(body).toContain(
+      `since \`${BASE.slice(0, 12)}\` up to \`${SHA.slice(0, 12)}\` identified no security findings`
+    );
+  });
+
+  it('posts the review on the scanned commit, anchored in its own diff, once the head moved on', async () => {
+    // The head's diff (FILES) no longer has line 97 of functions/b.py; the scanned commit's does.
+    const headFiles: PullRequestFile[] = [
+      { filename: 'functions/b.py', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-a\n+b' },
+    ];
+    const onAnchor = earlier(9, 97);
+    const { api, state } = pullRequest(headFiles, [onAnchor], HEAD);
+    const posted = await post(api, [finding('aa')]);
+    expect(posted.headMove).toEqual({ head: HEAD, forcePushed: false });
+    expect(state.compared).toEqual([`${SHA}...${HEAD}`, `${PULL_BASE}...${SHA}`]);
+    // The head's files and earlier review comments are never read: their lines are the head's.
+    expect([state.listedFiles, state.listedReviewComments, state.updated]).toEqual([
+      false,
+      false,
+      [],
+    ]);
+    expect(state.reviewCommits).toEqual([SHA]);
+    expect(state.reviewBodies[0]).toContain('the head moved on to f00000000000 during the scan');
+    expect(state.reviews[0]?.map(c => [c.path, c.startLine, c.line])).toEqual([
+      ['functions/b.py', 97, 99],
+    ]);
+    expect(posted.reviewComments.map(c => c.state)).toEqual(['created']);
+    const summary = state.summaries[0] ?? '';
+    expect(summary).toContain('> **Scanned an earlier commit.**');
+    expect(summary).toContain(`Their review comments are on \`${SHA.slice(0, 12)}\``);
+    expect(summary).toContain('comment `cynos scan`');
+  });
+
+  it('lists the findings only in the summary when GitHub refuses the review on the scanned commit', async () => {
+    const { api, state } = pullRequest(FILES, [], HEAD, { refuseReview: true });
+    const posted = await post(api, [finding('aa')]);
+    expect(posted.reviewComments.map(c => c.state)).toEqual(['not posted']);
+    expect(state.summaries[0]).toContain('GitHub refused their review comments');
+    expect(state.summaries[0]).toContain('| not posted |');
+  });
+
+  it('still fails on a refused review while the scanned commit is the head', async () => {
+    const { api, state } = pullRequest(FILES, [], SHA, { refuseReview: true });
+    await expect(post(api, [finding('aa')])).rejects.toThrow('422');
     expect(state.summaries).toHaveLength(0);
   });
 
-  it("posts nothing for a stale scan: the pull request's head moved on", async () => {
-    const { api, state } = pullRequest(FILES, [], `f${'0'.repeat(39)}`);
-    expect(await postPullRequestComments(api, [finding('aa')], CONTEXT)).toEqual({
-      skipped: `the pull request's head moved on to f00000000000 after the scanned ${SHA.slice(0, 12)}`,
-    });
-    expect([state.reviews.length, state.updated.length, state.summaries.length]).toEqual([0, 0, 0]);
+  it('posts only the summary, linked at the scanned commit, once the branch was force-pushed', async () => {
+    for (const headStatus of ['diverged', 'behind', 'unrelated']) {
+      const { api, state } = pullRequest(FILES, [earlier(9, 97)], HEAD, { headStatus });
+      const posted = await post(api, [finding('aa')]);
+      expect(posted.headMove).toEqual({ head: HEAD, forcePushed: true });
+      // Only the comparison that tells how the head moved: no diff, no review.
+      expect(state.compared).toEqual([`${SHA}...${HEAD}`]);
+      expect([state.reviews.length, state.updated.length]).toEqual([0, 0]);
+      expect(posted.reviewComments.map(c => c.state)).toEqual(['not posted']);
+      const summary = state.summaries[0] ?? '';
+      expect(summary).toContain('The branch was force-pushed to `f00000000000`');
+      expect(summary).toContain(`The pull request no longer contains \`${SHA.slice(0, 12)}\``);
+      expect(summary).toContain(`/blob/${SHA}/functions/b.py`);
+      expect(summary).toContain('| not posted |');
+    }
+  });
+
+  it('says no finding is on a changed line when none of them is, once the head moved on', async () => {
+    const outside = finding('cc', [{ path: 'functions/a.py', role: 'sink', startLine: 1 }]);
+    const { api, state } = pullRequest(FILES, [], HEAD);
+    const posted = await post(api, [outside]);
+    expect(state.reviews).toHaveLength(0);
+    expect(posted.reviewComments.map(c => c.state)).toEqual(['not on a changed line']);
+    expect(state.summaries[0]).toContain(
+      `None of them is on a line \`${SHA.slice(0, 12)}\` changes`
+    );
+    expect(state.summaries[0]).not.toContain('Their review comments are on');
+  });
+
+  it('adds no caveat while the scanned commit is the head', async () => {
+    const { api, state } = pullRequest();
+    const posted = await post(api, [finding('aa')]);
+    expect(posted.headMove).toBeUndefined();
+    expect(state.compared).toEqual([]);
+    expect(state.summaries[0]).not.toContain('Scanned an earlier commit');
   });
 
   it('creates every new review comment in one review, then the summary comment', async () => {
@@ -577,5 +702,58 @@ describe('noFindingsSummaryCommentBody', () => {
     expect(noFindingsSummaryCommentBody({ ...CONTEXT, mock: true })).toContain(
       '> **Mock scan:** this result is synthetic, not a review of the code.'
     );
+  });
+});
+
+describe('octokitPullRequest', () => {
+  /** An Octokit stand-in with only the calls these tests make; each rejects or resolves. */
+  function octokit(calls: {
+    compare?: () => Promise<unknown>;
+    listCommentsForReview?: () => Promise<unknown>;
+  }) {
+    return {
+      rest: {
+        repos: { compareCommitsWithBasehead: calls.compare },
+        pulls: {
+          createReview: async () => ({ data: { id: 7, html_url: 'https://x/review/7' } }),
+          listCommentsForReview: calls.listCommentsForReview,
+        },
+      },
+    } as unknown as Parameters<typeof octokitPullRequest>[0];
+  }
+
+  it('compares two commits with no common ancestor as unrelated', async () => {
+    const notFound = Object.assign(new Error('No common ancestor'), { status: 404 });
+    const api = octokitPullRequest(
+      octokit({ compare: () => Promise.reject(notFound) }),
+      'o',
+      'r',
+      1
+    );
+    expect(await api.compare(SHA, HEAD)).toEqual({ status: 'unrelated', files: [] });
+  });
+
+  it('still fails a comparison GitHub refuses for another reason', async () => {
+    const forbidden = Object.assign(new Error('Forbidden'), { status: 403 });
+    const api = octokitPullRequest(
+      octokit({ compare: () => Promise.reject(forbidden) }),
+      'o',
+      'r',
+      1
+    );
+    await expect(api.compare(SHA, HEAD)).rejects.toThrow('Forbidden');
+  });
+
+  it("links the review when a created review's comments cannot be listed", async () => {
+    const api = octokitPullRequest(
+      octokit({ listCommentsForReview: () => Promise.reject(new Error('502')) }),
+      'o',
+      'r',
+      1
+    );
+    const comments = [{ path: 'functions/b.py', line: 97, body: 'one' }];
+    expect(await api.createReview(SHA, 'review', comments)).toEqual([
+      { body: 'one', html_url: 'https://x/review/7' },
+    ]);
   });
 });
