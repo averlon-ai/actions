@@ -32,11 +32,23 @@
  *   token posted, with the marker at its start, is updated: anyone can copy a marker into their
  *   own comment or reply, and theirs must not be overwritten.
  *
- * - **The pull request moves on during a scan.** Its files and lines are read when the scan
- *   ends, but the findings are of the scanned commit. Once another commit is pushed (or an older
- *   run is re-run), the two disagree, and a review comment could land on the wrong line or fail
- *   the whole review; so a scan of a commit that is no longer the pull request's head posts
- *   nothing. The newer commit's own scan reports on it.
+ * - **The pull request's head moves on during a scan.** The findings are of the scanned commit,
+ *   but a push during the scan (or a re-run of an older run) leaves the pull request's head
+ *   elsewhere, and a push starts no new scan, so the findings are still posted, with a caveat
+ *   that names both commits. The pull request's files are the head's diff, whose lines are not
+ *   the scanned commit's, so they cannot anchor a finding. How the head moved on decides what
+ *   can be posted:
+ *
+ *     scanned commit S, pull request base B, head H
+ *     pushed on top:  B ... S ... H     review comments on S, anchored in the diff B...S
+ *     force-pushed:   B ... S    (rewritten to) B ... H     summary comment only
+ *
+ *   Pushed on top, S is still in the pull request, and GitHub takes a review on it: a comment
+ *   whose line a later commit changed shows as outdated, the rest carry forward to H. Earlier
+ *   review comments are not updated, since their lines are H's. Force-pushed (a rebase, a squash,
+ *   a reset), S is no longer in the pull request and GitHub refuses a review on it, so the
+ *   summary comment lists every finding, its location linked at S. Neither recommends approval:
+ *   the head was not scanned.
  *
  * The finding text is model output derived from repository content, so @mentions are broken and
  * every body is capped below GitHub's comment limit. A review comment renders the title and
@@ -94,10 +106,29 @@ export interface NewReviewComment {
   body: string;
 }
 
+/** The commits a pull request's diff runs between, now. */
+export interface PullRequestCommits {
+  headSha: string;
+  baseSha: string;
+}
+
+/** A comparison of two commits, base...head, as GitHub returns it. */
+export interface Comparison {
+  /**
+   * 'ahead' when head is base with more commits on top; 'behind', 'diverged' or 'identical'; or
+   * 'unrelated' when the two have no common ancestor (GitHub answers 404).
+   */
+  status: string;
+  /** The changed files of the diff from their merge base to head, at most 300. */
+  files: PullRequestFile[];
+}
+
 /** The GitHub calls posting needs, for one pull request. */
 export interface PullRequestApi {
-  /** The commit the pull request's head is at now. */
-  headSha(): Promise<string>;
+  /** The commits the pull request's head and base are at now. */
+  commits(): Promise<PullRequestCommits>;
+  /** Compares base...head. */
+  compare(base: string, head: string): Promise<Comparison>;
   /** The login this action posts as. */
   postingAuthor(): Promise<string>;
   /** One page (1-based, 100 per page) of the files the pull request changes. */
@@ -105,7 +136,11 @@ export interface PullRequestApi {
   /** One page (1-based, 100 per page) of the pull request's review comments. */
   listReviewComments(page: number): Promise<ExistingReviewComment[]>;
   updateReviewComment(id: number, body: string): Promise<{ html_url: string }>;
-  /** Creates one review of these review comments at commitId; resolves the comments created. */
+  /**
+   * Creates one review of these review comments at commitId; resolves the comments created, or,
+   * when they cannot be listed, each comment's body with the review's URL. Rejects only when
+   * the review was not created.
+   */
   createReview(
     commitId: string,
     body: string,
@@ -141,18 +176,26 @@ export interface PostedReviewComment {
   fingerprint: string;
   title: string;
   severity: string;
-  state: 'created' | 'updated' | 'not on a changed line';
+  /** not posted: the head moved on, and GitHub takes no review comment on the scanned commit. */
+  state: 'created' | 'updated' | 'not on a changed line' | 'not posted';
   url: string;
+}
+
+/**
+ * How the pull request's head moved on from the scanned commit during the scan: by commits
+ * pushed on top of it, or by a force-push that left it out of the pull request.
+ */
+export interface HeadMove {
+  /** The pull request's head when the comments were posted. */
+  head: string;
+  forcePushed: boolean;
 }
 
 export interface PullRequestComments {
   summaryUrl: string;
   reviewComments: PostedReviewComment[];
-}
-
-/** Why nothing was posted. */
-export interface NothingPosted {
-  skipped: string;
+  /** Set when the head moved on during the scan: the comments describe the scanned commit. */
+  headMove?: HeadMove;
 }
 
 /** Where a finding's review comment goes: lines startLine to line of path, in one hunk. */
@@ -167,45 +210,52 @@ export type CommentableLines = Map<string, Map<number, number>>;
 
 /**
  * Posts the summary comment and the review comments for findings; with no findings, only a
- * summary comment that says so.
- *
- * @returns What was posted, or why nothing was: a stale scan.
+ * summary comment that says so. When the pull request's head moved on during the scan, both
+ * describe the scanned commit and say so (see the module comment).
  */
 export async function postPullRequestComments(
   api: PullRequestApi,
   findings: unknown[],
   context: PullRequestContext
-): Promise<PullRequestComments | NothingPosted> {
+): Promise<PullRequestComments> {
   const records = findings.map(obj);
 
-  // 1. A stale scan: the pull request's diff is no longer the scanned commit's, and neither its
-  //    findings nor an approval recommendation describe it.
-  const head = await api.headSha();
-  if (head !== context.sha)
-    return {
-      skipped: `the pull request's head moved on to ${head.slice(0, 12)} after the scanned ${context.sha.slice(0, 12)}`,
-    };
+  // 1. Whether the head moved on during the scan, and how: the comments describe the scanned
+  //    commit either way, and what can be posted on it depends on how.
+  const pull = await api.commits();
+  const headMove = await headMoveOf(api, pull, context.sha);
+  const moved = headMove ? { headMove } : {};
   // 2. No findings: no review comments, and a summary comment that says so.
   if (!records.length) {
-    const summary = await api.createSummaryComment(noFindingsSummaryCommentBody(context));
-    return { summaryUrl: summary.html_url, reviewComments: [] };
+    const summary = await api.createSummaryComment(noFindingsSummaryCommentBody(context, headMove));
+    return { summaryUrl: summary.html_url, reviewComments: [], ...moved };
   }
-  // 3. The lines GitHub takes a review comment on, from the pull request's patches.
-  const lines = commentableLines(await pages(page => api.listFiles(page)));
+  // 3. The lines GitHub takes a review comment on, at the scanned commit.
+  const lines = await commentableLinesAt(api, pull, headMove, context.sha);
   // 4. Each finding's anchor: its first location, most relevant first, on a commentable line.
   const anchors = records.map(finding => anchorOf(finding, lines));
-  // 5. The review comments earlier scans of this pull request posted, by fingerprint.
-  const earlier = reviewCommentsByFingerprint(
-    await pages(page => api.listReviewComments(page)),
-    await api.postingAuthor()
-  );
+  // 5. The review comments earlier scans of this pull request posted, by fingerprint. Their
+  //    lines are the head's, so once the head moved on none can be matched to an anchor.
+  const earlier = headMove
+    ? new Map<string, ExistingReviewComment[]>()
+    : reviewCommentsByFingerprint(
+        await pages(page => api.listReviewComments(page)),
+        await api.postingAuthor()
+      );
   // 6. Update each earlier review comment still on its finding's anchor; queue the rest.
-  const reviewComments = await updateOrQueueReviewComments(api, records, anchors, earlier, context);
+  const reviewComments = await updateOrQueueReviewComments(
+    api,
+    records,
+    anchors,
+    earlier,
+    context,
+    headMove
+  );
   // 7. One review for the queued review comments: one notification, not one per finding.
-  await createQueuedReviewComments(api, reviewComments, context);
+  await createQueuedReviewComments(api, reviewComments, context, headMove);
   // 8. The summary comment, linking each finding's review comment.
   const summary = await api.createSummaryComment(
-    summaryCommentBody(records, anchors, reviewComments, context)
+    summaryCommentBody(records, anchors, reviewComments, context, headMove)
   );
   return {
     summaryUrl: summary.html_url,
@@ -216,7 +266,40 @@ export async function postPullRequestComments(
       state,
       url,
     })),
+    ...moved,
   };
+}
+
+/**
+ * How the head moved on from the scanned commit; undefined when it is still the head. Only a
+ * head that is the scanned commit with more commits on top ('ahead') still has the scanned
+ * commit in the pull request: 'diverged' is a rebase or a squash, 'behind' a reset to an older
+ * commit, and 'unrelated' a push of another history, all force-pushes.
+ */
+async function headMoveOf(
+  api: PullRequestApi,
+  pull: PullRequestCommits,
+  sha: string
+): Promise<HeadMove | undefined> {
+  if (pull.headSha === sha) return undefined;
+  const { status } = await api.compare(sha, pull.headSha);
+  return { head: pull.headSha, forcePushed: status !== 'ahead' };
+}
+
+/**
+ * The lines GitHub takes a review comment on at the scanned commit: the pull request's files
+ * while it is the head; the scanned commit's own diff from the pull request's base once the head
+ * moved on (GitHub lists that diff's first 300 files); none once it was force-pushed away.
+ */
+async function commentableLinesAt(
+  api: PullRequestApi,
+  pull: PullRequestCommits,
+  headMove: HeadMove | undefined,
+  sha: string
+): Promise<CommentableLines> {
+  if (!headMove) return commentableLines(await pages(page => api.listFiles(page)));
+  if (headMove.forcePushed) return new Map();
+  return commentableLines((await api.compare(pull.baseSha, sha)).files);
 }
 
 /** Every page of a listing, until GitHub returns an empty one. */
@@ -321,7 +404,8 @@ async function updateOrQueueReviewComments(
   findings: JsonObject[],
   anchors: (Anchor | undefined)[],
   earlier: Map<string, ExistingReviewComment[]>,
-  context: PullRequestContext
+  context: PullRequestContext,
+  headMove: HeadMove | undefined
 ): Promise<ReviewCommentPlan[]> {
   const plans: ReviewCommentPlan[] = [];
   for (const [index, finding] of findings.entries()) {
@@ -332,6 +416,10 @@ async function updateOrQueueReviewComments(
       severity: severityOf(finding),
     };
     const anchor = anchors[index];
+    if (headMove?.forcePushed) {
+      plans.push({ ...posted, state: 'not posted', url: '' });
+      continue;
+    }
     if (!anchor) {
       plans.push({ ...posted, state: 'not on a changed line', url: '' });
       continue;
@@ -375,19 +463,32 @@ async function updateReviewComment(
   }
 }
 
-/** Creates the queued review comments as one review, and records each one's URL. */
+/**
+ * Creates the queued review comments as one review, and records each one's URL. Once the head
+ * moved on, GitHub may still refuse a review on the scanned commit (a push that changed the pull
+ * request's merge base); its findings are then listed only in the summary comment, as not posted.
+ */
 async function createQueuedReviewComments(
   api: PullRequestApi,
   plans: ReviewCommentPlan[],
-  context: PullRequestContext
+  context: PullRequestContext,
+  headMove: HeadMove | undefined
 ): Promise<void> {
   const queued = plans.filter(plan => plan.queued);
   if (!queued.length) return;
-  const created = await api.createReview(
-    context.sha,
-    `cynos-scan: ${queued.length} finding${queued.length === 1 ? '' : 's'} on lines this pull request changes.`,
-    queued.map(plan => plan.queued as NewReviewComment)
-  );
+  const count = `${queued.length} finding${queued.length === 1 ? '' : 's'}`;
+  const body = headMove
+    ? `cynos-scan: ${count} on lines this pull request changes, at the scanned commit ${context.sha.slice(0, 12)}; the head moved on to ${headMove.head.slice(0, 12)} during the scan.`
+    : `cynos-scan: ${count} on lines this pull request changes.`;
+  const comments = queued.map(plan => plan.queued as NewReviewComment);
+  let created: { body: string; html_url: string }[];
+  try {
+    created = await api.createReview(context.sha, body, comments);
+  } catch (error) {
+    if (!headMove) throw error;
+    for (const plan of queued) plan.state = 'not posted';
+    return;
+  }
   // GitHub returns the review's comments in no promised order: match them by body, which holds
   // the fingerprint marker, and by order among equal bodies.
   const unmatched = [...created];
@@ -498,13 +599,15 @@ function withoutFenceRuns(json: string): string {
 
 /**
  * The summary comment: the counts, then one table row per finding, most severe first, with its
- * location and its review comment, or why it has none.
+ * location and its review comment, or why it has none. Once the head moved on, a caveat first
+ * says the findings are of the scanned commit.
  */
 export function summaryCommentBody(
   findings: JsonObject[],
   anchors: (Anchor | undefined)[],
   plans: PostedReviewComment[],
-  context: PullRequestContext
+  context: PullRequestContext,
+  headMove?: HeadMove
 ): string {
   const rows = findings
     .map((finding, index) => ({ finding, anchor: anchors[index], plan: plans[index] }))
@@ -519,7 +622,7 @@ export function summaryCommentBody(
     SUMMARY_MARKER,
     `## cynos-scan: ${findings.length} finding${findings.length === 1 ? '' : 's'}`,
     '',
-    `${mockBanner(context)}**Findings:** ${counts || 'unknown severity'}${dismissedNote(context)} · **Commit:** \`${context.sha.slice(0, 12)}\` · **Diff since:** \`${context.diffBase.slice(0, 12)}\``,
+    `${mockBanner(context)}${headMoveCaveat(plans, context, headMove)}**Findings:** ${counts || 'unknown severity'}${dismissedNote(context)} · **Commit:** \`${context.sha.slice(0, 12)}\` · **Diff since:** \`${context.diffBase.slice(0, 12)}\``,
     '',
     '| Severity | Finding | Location | Review comment |',
     '| --- | --- | --- | --- |',
@@ -542,17 +645,24 @@ export function summaryCommentBody(
  * raise no security finding; the footer names the scanned commit. Findings the reviewers
  * dismissed in false-positives are counted, since the scan did report them.
  *
- * Approval is recommended only for a scan that covered the whole pull request. A scan of only
- * its later commits (an explicit diff-base) names the commit it scanned from, and says the
- * earlier changes were not scanned.
+ * Approval is recommended only for a scan that covered the whole pull request at its head. A
+ * scan of only its later commits (an explicit diff-base) names the commit it scanned from, and
+ * says the earlier changes were not scanned; a scan the head moved on from names the scanned
+ * commit, and says the head was not scanned.
  */
-export function noFindingsSummaryCommentBody(context: PullRequestContext): string {
+export function noFindingsSummaryCommentBody(
+  context: PullRequestContext,
+  headMove?: HeadMove
+): string {
   const dismissed = context.dismissed
     ? `, other than ${context.dismissed} finding${context.dismissed === 1 ? '' : 's'} your reviewers dismissed in false-positives`
     : '';
-  const result = context.coversPullRequest
-    ? `The security scan of the changes in this pull request identified no security findings${dismissed}. From a security standpoint, **approval is recommended**.`
-    : `The security scan of the changes in this pull request since \`${context.diffBase.slice(0, 12)}\` identified no security findings${dismissed}. Changes before that commit were not scanned, so this result makes no approval recommendation for the pull request.`;
+  const since = context.coversPullRequest ? '' : ` since \`${context.diffBase.slice(0, 12)}\``;
+  const result = headMove
+    ? `The security scan of the changes in this pull request${since} up to \`${context.sha.slice(0, 12)}\` identified no security findings${dismissed}. ${headMoveSentence(headMove)} The current head was not scanned, so this result makes no approval recommendation for the pull request. ${RESCAN}`
+    : context.coversPullRequest
+      ? `The security scan of the changes in this pull request identified no security findings${dismissed}. From a security standpoint, **approval is recommended**.`
+      : `The security scan of the changes in this pull request${since} identified no security findings${dismissed}. Changes before that commit were not scanned, so this result makes no approval recommendation for the pull request.`;
   return [
     SUMMARY_MARKER,
     '## cynos-scan: no findings',
@@ -561,6 +671,38 @@ export function noFindingsSummaryCommentBody(context: PullRequestContext): strin
     '',
     footer(context, 'Scanned'),
   ].join('\n');
+}
+
+const RESCAN =
+  'Request a scan of the current head (for example, comment `cynos scan`) for its result.';
+
+/** How the head moved on, as a sentence. */
+function headMoveSentence(headMove: HeadMove): string {
+  const head = `\`${headMove.head.slice(0, 12)}\``;
+  return headMove.forcePushed
+    ? `The branch was force-pushed to ${head} during the scan.`
+    : `The pull request's head moved on to ${head} during the scan.`;
+}
+
+/**
+ * The summary comment's caveat once the head moved on: the findings are of the scanned commit,
+ * where their review comments are, or why they have none; '' while it is the head.
+ */
+function headMoveCaveat(
+  plans: PostedReviewComment[],
+  context: PullRequestContext,
+  headMove: HeadMove | undefined
+): string {
+  if (!headMove) return '';
+  const sha = `\`${context.sha.slice(0, 12)}\``;
+  const comments = headMove.forcePushed
+    ? `The pull request no longer contains ${sha}, so these findings have no review comments; their locations link to ${sha}.`
+    : plans.some(plan => plan.state === 'not posted')
+      ? `GitHub refused their review comments on ${sha}, so they are listed only here; their locations link to ${sha}.`
+      : plans.some(plan => plan.state === 'created' || plan.state === 'updated')
+        ? `Their review comments are on ${sha}: GitHub shows one as outdated where a later commit changed its line.`
+        : `None of them is on a line ${sha} changes, so they have no review comments; their locations link to ${sha}.`;
+  return `> **Scanned an earlier commit.** These findings are of ${sha}. ${headMoveSentence(headMove)} ${comments} ${RESCAN}\n\n`;
 }
 
 function severityRank(severity: string): number {
@@ -593,6 +735,7 @@ function locationLink(
 
 function reviewCommentCell(plan: PostedReviewComment | undefined): string {
   if (!plan || plan.state === 'not on a changed line') return 'not on a changed line';
+  if (plan.state === 'not posted') return 'not posted';
   return plan.url ? `[${plan.state}](${plan.url})` : plan.state;
 }
 
@@ -620,8 +763,34 @@ export function octokitPullRequest(
 ): PullRequestApi {
   const pull = { owner, repo, pull_number: number };
   return {
-    async headSha() {
-      return (await octokit.rest.pulls.get(pull)).data.head.sha;
+    async commits() {
+      const { data } = await octokit.rest.pulls.get(pull);
+      return { headSha: data.head.sha, baseSha: data.base.sha };
+    },
+    async compare(base, head) {
+      // Without per_page or page, GitHub lists the comparison's first 300 files; with them, it
+      // pages the commits and lists the files on the first page only. Two commits with no
+      // common ancestor (a force-push of another history) get a 404.
+      let data;
+      try {
+        ({ data } = await octokit.rest.repos.compareCommitsWithBasehead({
+          owner,
+          repo,
+          basehead: `${base}...${head}`,
+        }));
+      } catch (error) {
+        if ((error as { status?: unknown }).status === 404)
+          return { status: 'unrelated', files: [] };
+        throw error;
+      }
+      return {
+        status: data.status,
+        files: (data.files ?? []).map(file => ({
+          filename: file.filename,
+          status: file.status,
+          ...(file.patch === undefined ? {} : { patch: file.patch }),
+        })),
+      };
     },
     async postingAuthor() {
       // A personal token's user; the workflow's GITHUB_TOKEN, an installation token, may not
@@ -675,16 +844,22 @@ export function octokitPullRequest(
           body: comment.body,
         })),
       });
-      return pages(async page =>
-        (
-          await octokit.rest.pulls.listCommentsForReview({
-            ...pull,
-            review_id: review.data.id,
-            per_page: 100,
-            page,
-          })
-        ).data.map(comment => ({ body: comment.body, html_url: comment.html_url }))
-      );
+      // The review is created: a failure to list its comments must not report it as refused,
+      // so each comment then links the review.
+      try {
+        return await pages(async page =>
+          (
+            await octokit.rest.pulls.listCommentsForReview({
+              ...pull,
+              review_id: review.data.id,
+              per_page: 100,
+              page,
+            })
+          ).data.map(comment => ({ body: comment.body, html_url: comment.html_url }))
+        );
+      } catch {
+        return comments.map(comment => ({ body: comment.body, html_url: review.data.html_url }));
+      }
     },
     async createSummaryComment(body) {
       const response = await octokit.rest.issues.createComment({

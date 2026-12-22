@@ -579,14 +579,12 @@ export async function run(actionRoot = assetsDirectory()): Promise<void> {
             dismissed,
           }
         );
-        if ('skipped' in posted) core.info(`No pull request comments: ${posted.skipped}.`);
-        else {
-          prComments = posted;
-          writeFileSync(
-            join(stage, 'pr-comments.json'),
-            `${JSON.stringify(prComments, null, 2)}\n`
+        prComments = posted;
+        if (posted.headMove)
+          core.info(
+            `The pull request's head moved on to ${posted.headMove.head} during the scan${posted.headMove.forcePushed ? ' (force-pushed)' : ''}: its comments describe the scanned ${target.scannedSha}.`
           );
-        }
+        writeFileSync(join(stage, 'pr-comments.json'), `${JSON.stringify(prComments, null, 2)}\n`);
       } catch (error) {
         core.warning(
           `The pull request comments were not posted (the job needs pull-requests: write): ${redact(error instanceof Error ? error.message : String(error), inputs)}`

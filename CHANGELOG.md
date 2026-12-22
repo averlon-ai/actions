@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.1] - 2026-12-22
+
+### Changed
+
+- Update the Cynos scan engine to `@averlon-ai/cynos-scan-engine@0.3.4`. The scan's knowledge base now reviews the repository's CI workflows (GitHub Actions, GitLab CI, CircleCI, Jenkins and others), so the threat model can name an attacker who triggers a pipeline. It also reviews tracked `build/` directories, and configuration, data or SQL files over 1,000 lines that have a role in the architecture. Scans run `@openai/codex-security` 0.12.1. The first scan after updating asks the knowledge base's questions of every file again, so it takes longer and costs more. The action's inputs are unchanged.
+
+### Fixed
+
+- `cynos-scan` posts a pull request scan's result when the pull request's head moved on during the scan. Before, it posted nothing, so those findings were never shown. The summary comment names the scanned commit and the head, asks for a new scan, and never recommends approval. After a push on top of the scanned commit, the review comments go on the scanned commit; after a force-push, only the summary comment is posted. See the action's README (Pull request comments).
+- A `cynos-scan` scan no longer ends early with "The latest saved scan draft is incomplete" when its lead agent writes a progress line in a reply of its own.
+- Building the knowledge base sends Cynos at most 50 requests at once (a diff scan could send 96), and requests that fail together no longer all retry at the same moment.
+
 ## [2.4.0] - 2026-12-16
 
 ### Added
